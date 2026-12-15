@@ -5,6 +5,7 @@ using System.IO;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Godot;
+using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Runs;
 using SpireAdvisor.Decisions;
@@ -268,7 +269,7 @@ public sealed class AdvisorLoop : IDisposable
         {
             if (_shownState == ScanState.Multiplayer)
             {
-                _hud.SetStatus(Labels.Chinese ? "多人对局：暂不支持" : "multiplayer run: not supported");
+                _hud.SetStatus(Labels.Chinese ? "多人对局：等待本地座位" : "co-op run: resolving local seat");
             }
             else if (!_client.Connected)
             {
@@ -496,9 +497,10 @@ public sealed class AdvisorLoop : IDisposable
         try
         {
             RunState? run = RunManager.Instance?.DebugOnlyGetState();
-            if (run != null && run.Players.Count == 1 && run.Players[0]?.Character?.Id != null)
+            Player? me = LocalSeat.Me(run);
+            if (me?.Character?.Id != null)
             {
-                return Labels.NormalizeCharacterId(run.Players[0].Character.Id.Entry);
+                return Labels.NormalizeCharacterId(me.Character.Id.Entry);
             }
         }
         catch { }
@@ -519,7 +521,7 @@ public sealed class AdvisorLoop : IDisposable
                 return GameMode.None;
             }
             RunState? run = rm.DebugOnlyGetState();
-            if (run != null && run.Players.Count == 1)
+            if (run != null && LocalSeat.Me(run) != null)
             {
                 return run.GameMode;
             }
@@ -1051,7 +1053,7 @@ public sealed class AdvisorLoop : IDisposable
             _shownState = r.State;
             if (r.State == ScanState.Multiplayer)
             {
-                _hud.SetStatus(Labels.Chinese ? "多人对局：暂不支持" : "multiplayer run: not supported");
+                _hud.SetStatus(Labels.Chinese ? "多人对局：等待本地座位" : "co-op run: resolving local seat");
                 _hud.SetQuickActions(null);
             }
             else if (!_client.Connected)
@@ -1791,7 +1793,7 @@ public sealed class AdvisorLoop : IDisposable
         string floor = run == null ? "" : (zh ? $" · 第{run.CurrentActIndex + 1}幕 {run.TotalFloor}层" : $" · act {run.CurrentActIndex + 1} floor {run.TotalFloor}");
         if (d.Context is CombatContext cc && cc.State != null)
         {
-            var pcs = run?.Players[0].PlayerCombatState;
+            var pcs = LocalSeat.Me(run)?.PlayerCombatState;
             return floor + (zh ? $" · 回合 {cc.State.RoundNumber}" : $" · turn {cc.State.RoundNumber}") + (pcs != null ? (zh ? $" · 能量 {pcs.Energy}" : $" · energy {pcs.Energy}") : "");
         }
         if (d.Context is CardSelectContext sc)

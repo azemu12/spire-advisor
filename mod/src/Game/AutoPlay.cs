@@ -3,6 +3,7 @@ using System.Linq;
 using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using Godot;
+using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Models.Characters;
 using MegaCrit.Sts2.Core.Nodes;
@@ -82,6 +83,11 @@ public sealed class AutoPlay
     private int _lastRunAscension = -1;
     private GameMode _lastRunGameMode = GameMode.None;
     private bool _lastRunRotatingDread;
+    /// <summary>The last observed run had more than one seat: Auto-Restart never starts a fresh run from a co-op lobby.</summary>
+    private bool _lastRunWasCoop;
+
+    /// <summary>Auto-play warned once that it is ignored inside a co-op run.</summary>
+    private bool _coopWarned;
 
     // Hover-tooltip hygiene during auto-play (never hijacks OS mouse cursor)
     private bool _hasMousePos;
@@ -163,7 +169,8 @@ public sealed class AutoPlay
         RunState? observedRun = RunManager.Instance.DebugOnlyGetState();
         if (observedRun != null && observedRun.Players.Count > 0)
         {
-            string? entry = observedRun.Players[0].Character?.Id.Entry;
+            Player? me = LocalSeat.Me(observedRun);
+            string? entry = (me ?? observedRun.Players[0]).Character?.Id.Entry;
             if (!string.IsNullOrWhiteSpace(entry))
             {
                 _lastRunCharacter = entry.ToUpperInvariant();
@@ -173,7 +180,8 @@ public sealed class AutoPlay
             {
                 _lastRunGameMode = observedRun.GameMode;
             }
-            _lastRunRotatingDread = observedRun.Players[0].ExtraFields?.IsPlayingRotatingCharacter ?? false;
+            _lastRunRotatingDread = (me ?? observedRun.Players[0]).ExtraFields?.IsPlayingRotatingCharacter ?? false;
+            _lastRunWasCoop = observedRun.Players.Count > 1;
         }
 
         if (!Enabled)
@@ -190,6 +198,20 @@ public sealed class AutoPlay
             _simpleCardsViewSeenMs = -1;
             return;
         }
+        if (LocalSeat.IsCoop(observedRun))
+        {
+            // Co-op: the client owns one seat of a shared run, so auto-play would act for the player while teammates
+            // keep playing. The advisor stays advice-only there (F10 is ignored until the run is single-seat again).
+            if (!_coopWarned)
+            {
+                _coopWarned = true;
+                Log.Warn("autoplay: disabled in a co-op run (advice only)");
+            }
+            ResetPending();
+            return;
+        }
+        _coopWarned = false;
+
         if (HoverClearMs > 0)
         {
             UpdateHoverHygiene(nowMs);
@@ -228,7 +250,7 @@ public sealed class AutoPlay
             _pendingSig = 0;
             _menuSeenMs = -1;
             _openedShopInventory = null;
-            if (!AutoRestart || ReferenceEquals(_handledGameOverRun, run))
+            if (!AutoRestart || _lastRunWasCoop || ReferenceEquals(_handledGameOverRun, run))
             {
                 return;
             }
@@ -259,7 +281,7 @@ public sealed class AutoPlay
                 && mm.IsVisibleInTree()
                 && !(mm.SubmenuStack?.SubmenusOpen ?? false)
                 && NModalContainer.Instance?.OpenModal == null;
-            if (AutoRestart && mainMenuClean && nowMs >= _menuBackoffUntilMs)
+            if (AutoRestart && !_lastRunWasCoop && mainMenuClean && nowMs >= _menuBackoffUntilMs)
             {
                 if (_menuSeenMs < 0)
                 {

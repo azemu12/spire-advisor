@@ -34,7 +34,7 @@ public enum ScanState
     /// <summary>No run, game over, main menu.</summary>
     NoRun,
 
-    /// <summary>A run with more than one player: not supported.</summary>
+    /// <summary>A run is in progress but the local seat cannot be resolved (co-op seat not bound yet, spectator).</summary>
     Multiplayer,
 
     /// <summary>The game is busy (animation, enemy turn, room change, an action executing): no decision point.</summary>
@@ -66,10 +66,12 @@ public sealed class ScanResult
 }
 
 /// <summary>
-/// Finds the decision point the real client is at and builds the host's Decision for it (single seat), in the host's
-/// priority order (DRIVER-API.md 5.2): an open selection prompt first, then the map, the reward screen, the combat,
+/// Finds the decision point the real client is at and builds the host's Decision for it (the LOCAL seat only), in the
+/// host's priority order (DRIVER-API.md 5.2): an open selection prompt first, then the map, the reward screen, the combat,
 /// the room. The central rules of RunDriver.Ask are applied (frame extensions, abandon filter, canonical sort, auto
-/// gold, auto single). Main thread only.
+/// gold, auto single). A co-op run is supported: every screen that belongs to one player (rewards, shop, rest, event,
+/// card selection, combat hand) is read for the local seat only, and its actions are re-labelled to that seat's index.
+/// Main thread only.
 /// </summary>
 public sealed class Scanner
 {
@@ -205,9 +207,13 @@ public sealed class Scanner
             return r;
         }
         EnsureRunContext();
-        if (run.Players.Count != 1)
+        int seat = LocalSeat.Index(run);
+        Player? me = seat >= 0 ? run.Players[seat] : null;
+        if (me == null)
         {
+            // Co-op: the client only acts for its own seat; without it there is no decision to ask.
             r.State = ScanState.Multiplayer;
+            r.Note = "local seat unknown";
             return r;
         }
         if (rm.HasRunEnded || NOverlayStack.Instance?.Peek() is NGameOverScreen)
@@ -223,7 +229,6 @@ public sealed class Scanner
             r.Note = "reviving";
             return r;
         }
-        Player me = run.Players[0];
         r.State = ScanState.Busy;
         if (rm.IsChangingRooms || (NMapScreen.Instance?.IsTraveling ?? false))
         {
@@ -246,9 +251,9 @@ public sealed class Scanner
                 EventModel? activeEvent = run.CurrentRoom is EventRoom ? rm.EventSynchronizer.GetEventForPlayer(me) : null;
                 _confirm.Key = ConfirmKeys.AbandonRun;
                 _confirm.SourceModel = activeEvent;
-                _d.Reset(DecisionKind.Confirm, null, actingSeat: 0, context: _confirm);
-                _d.Add(Verb.ChooseOption, 0, GameRef.OfConfirm(false));
-                _d.Add(Verb.ChooseOption, 0, GameRef.OfConfirm(true), flags: ActionFlags.Abandon);
+                _d.Reset(DecisionKind.Confirm, null, actingSeat: seat, context: _confirm);
+                _d.Add(Verb.ChooseOption, seat, GameRef.OfConfirm(false));
+                _d.Add(Verb.ChooseOption, seat, GameRef.OfConfirm(true), flags: ActionFlags.Abandon);
                 built = true;
             }
             else
@@ -265,7 +270,7 @@ public sealed class Scanner
                 return r;
             }
             WinHistory.Fill(run, Counters);
-            built = BuildDecision(rm, run, me, r);
+            built = BuildDecision(rm, run, me, seat, r);
         }
         if (!built)
         {
@@ -277,6 +282,7 @@ public sealed class Scanner
         {
             RoomDecisions.ExtendPotions(run, me, d);
         }
+        MapSeatsTo(seat);
         d.Seal(allowAbandon: false);
         if (d.Actions.Count == 0)
         {
@@ -308,24 +314,41 @@ public sealed class Scanner
         return r;
     }
 
+    /// <summary>
+    /// A screen that belongs to one player (reward, shop, rest, event, card selection, map, treasure, or the local
+    /// hand in combat) is built with the host's seat numbering (0). In a co-op run its owner is the local seat, so
+    /// re-label the actions before the frame is encoded.
+    /// </summary>
+    private void MapSeatsTo(int seat)
+    {
+        if (seat <= 0)
+        {
+            return;
+        }
+        _d.ActingSeat = seat;
+        List<LegalAction> actions = _d.Actions;
+        for (int i = 0; i < actions.Count; i++)
+        {
+            LegalAction a = actions[i];
+            a.Seat = seat;
+            actions[i] = a;
+        }
+    }
+
     private static bool Quiet(RunManager rm)
     {
         return !rm.ActionExecutor.IsRunning && rm.ActionExecutor.CurrentlyRunningAction == null && rm.ActionQueueSet.IsEmpty;
     }
 
-    private bool BuildDecision(RunManager rm, RunState run, Player me, ScanResult r)
+    private bool BuildDecision(RunManager rm, RunState run, Player me, int seat, ScanResult r)
     {
         IOverlayScreen? top = NOverlayStack.Instance?.Peek();
 
         // P1: a selection prompt the game is waiting for (CARD_SELECT), or a nested selection screen.
-        SelectionPrompt? prompt = SelectionCapture.Top();
+        // Co-op: only the local seat's prompt is ours to answer (a teammate's prompts are also created on this client).
+        SelectionPrompt? prompt = SelectionCapture.TopFor(me);
         if (prompt != null)
         {
-            if (!ReferenceEquals(prompt.Player, me))
-            {
-                r.Note = "prompt of another player";
-                return false;
-            }
             IReadOnlyCollection<CardModel>? selected = OpenSelection(prompt, top);
             if (selected == null)
             {
@@ -343,9 +366,9 @@ public sealed class Scanner
             }
             if (_selection == null || !ReferenceEquals(_selection.Prompt, prompt))
             {
-                _selection = new CardSelectBuilder(prompt, Context!, _frames.ClassProvider, 0);
+                _selection = new CardSelectBuilder(prompt, Context!, _frames.ClassProvider, seat);
             }
-            _selection.Build(_d, selected, 0);
+            _selection.Build(_d, selected, seat);
             return true;
         }
         _selection = null;
@@ -415,11 +438,11 @@ public sealed class Scanner
             return false;
         }
 
-        // P2: combat
+        // P2: combat — co-op asks only for the local seat's own hand (the other seats' clients act for themselves).
         CombatManager cm = CombatManager.Instance;
         if (cm.IsInProgress)
         {
-            NotReady why = CombatDecision.Enumerate(cm, rm, me, _combat, _d.Reset(DecisionKind.Combat, null, actingSeat: 0, context: _combat));
+            NotReady why = CombatDecision.Enumerate(cm, rm, me, seat, _combat, _d.Reset(DecisionKind.Combat, null, actingSeat: seat, context: _combat));
             if (why != NotReady.Ready)
             {
                 r.Note = why.ToString();

@@ -62,6 +62,22 @@
 - **UXGuard (ON by default, `--no-ux-guard` to disable)**: Zero-win-rate-loss polish that ends turn immediately on guaranteed safe poison lethal, prevents re-opening skipped card rewards on the same floor, and blocks pointless potion discards across Combat, Map, Rest, Reward, Shop (including protecting potions bought during the current shop visit), and Event (including post-victory `THE_ARCHITECT` and Sozu checks).
 - **Multi-Character & Mode-Aware Auto Model Switching / Hot-Add**: Place multiple Standard & Dread character checkpoints across all 6 roles (Ironclad, Silent, Defect, Regent, Necrobinder, Fool) in `models/` — or drop new `.pt` files in while running — and the server automatically switches models by character and game mode (Standard vs Dread) and negotiates `reset_flags` (`795` / `6939` / `16775963` / `33553179` / `67107611` / `134216475` / `268434203`) when you start a run (or pin one via `F11` Settings / `--model` / `--ckpt`).
 - **Fair-Play & Safe**: Uses the exact public observation encoder (`mod/HostSrc/`) — never reads draw order, RNG seeds, or unrevealed rooms; never mutates game rules or save files.
+- **Co-op / Multiplayer Runs (1–4 seats)**: The advisor works in a co-op run by resolving the **local seat** (`LocalContext.GetMe` → index in `RunState.Players`) and asking only for that seat's decisions: rewards, shop, rest, event, card selection, and the local hand in combat. Every action is labelled with the local seat index, the frame's `N_SEATS` is the real seat count, and per-seat screens are approximated from shared state (see *Co-op Support* below).
+
+---
+
+## Co-op Support / 多人对局支持
+
+SpireAdvisor is no longer limited to single-player runs. In a co-op run the client only ever acts for its own seat, so the mod:
+
+- **Resolves the local seat** (`mod/src/Game/LocalSeat.cs`): `LocalContext.GetMe(run)` gives the local `Player`; its index in `RunState.Players` is the seat id used by the encoder. Without a resolvable seat (lobby not bound yet, spectator) the HUD shows *"co-op run: resolving local seat"* and asks nothing.
+- **Scopes every screen to that seat**: `RewardsSetSynchronizer` / `MerchantSynchronizer.GetInventoryFor(me)` / `EventSynchronizer.GetEventForPlayer(me)` / the local `NPlayerHand`, and the local seat's `PlayerCombatState` (energy, potions, hand) — never seat 0 by assumption.
+- **Mislabels nothing**: combat, card-select and confirm decisions are built with `actingSeat = seat`, and the room-level decisions (map / reward / shop / rest / event / treasure) are re-labelled after enumeration (`Scanner.MapSeatsTo`).
+- **Ignores teammates' prompts**: a co-op client also sees prompts created for other seats; `SelectionCapture.TopFor(me)` only ever answers the local seat's own prompt.
+- **Degrades the host-only bookkeeping** (`mod/Shim/RunContext.cs`): `SeatScreen(seat)` is derived from shared state (combat → `Combat`, `MapRoom` → `Map`, else the room's screen) and `SeatStatusBits(seat)` reports `0` ("nothing known") instead of inventing votes / act-ready flags the client does not keep.
+- **Leaves auto-play off**: `F10` auto-play and `auto_restart` are ignored inside a co-op run (advice-only), so the mod never clicks for you while teammates are playing.
+
+Limitations worth knowing: the per-seat vote / act-ready ledger and another seat's queued potion are host-only state, so those observation fields read as "unknown"; and the shipped checkpoints are trained on single-seat (and host-driven multi-seat) frames, so co-op advice quality is not validated by the training pipeline of this repo.
 
 ---
 

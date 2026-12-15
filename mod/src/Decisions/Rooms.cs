@@ -33,8 +33,8 @@ public static class CombatDecision
 {
     private static readonly HookCache s_hooks = new HookCache();
 
-    /// <summary>SpireHost.Driver.Combat/CombatHandler.cs Enumerate (single seat): Ready, or the engine-wide reason.</summary>
-    public static NotReady Enumerate(CombatManager cm, RunManager rm, Player player, CombatContext info, Decision d)
+    /// <summary>SpireHost.Driver.Combat/CombatHandler.cs Enumerate, restricted to ONE seat (the local seat): Ready, or the reason.</summary>
+    public static NotReady Enumerate(CombatManager cm, RunManager rm, Player player, int seat, CombatContext info, Decision d)
     {
         NotReady engine = CombatReadiness.Engine(cm, rm, out CombatState? state);
         if (engine != NotReady.Ready)
@@ -64,15 +64,15 @@ public static class CombatDecision
         s_hooks.Begin(state);
         try
         {
-            CombatSeatInfo seat = info.SeatSlot(0, player);
-            NotReady why = CombatReadiness.Seat(cm, rm, player, true);
-            seat.State = why;
-            seat.ReadyToEndTurn = why == NotReady.ReadyToEndTurn;
+            CombatSeatInfo seatInfo = info.SeatSlot(seat, player);
+            NotReady why = CombatReadiness.Seat(cm, rm, player, isLocalSeat: true);
+            seatInfo.State = why;
+            seatInfo.ReadyToEndTurn = why == NotReady.ReadyToEndTurn;
             if (why != NotReady.Ready)
             {
                 return why;
             }
-            EnumerateSeat(rm, info, seat, d);
+            EnumerateSeat(rm, info, seatInfo, d);
         }
         finally
         {

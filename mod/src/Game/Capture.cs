@@ -94,6 +94,31 @@ public static class SelectionCapture
         return _open.Count == 0 ? null : _open[_open.Count - 1];
     }
 
+    /// <summary>
+    /// The newest open prompt that belongs to <paramref name="me"/>. Co-op: a teammate's choice is executed on this
+    /// client too (lockstep), so <see cref="_open"/> can hold prompts of another seat on top of ours; only our own
+    /// prompt is a decision this client can answer. Returns null when no prompt of ours is open.
+    /// </summary>
+    public static SelectionPrompt? TopFor(Player? me)
+    {
+        if (me == null)
+        {
+            return Top();
+        }
+        for (int i = _open.Count - 1; i >= 0; i--)
+        {
+            if (!_open[i].IsOpen)
+            {
+                _open.RemoveAt(i);
+            }
+            else if (ReferenceEquals(_open[i].Player, me))
+            {
+                return _open[i];
+            }
+        }
+        return null;
+    }
+
     public static void Clear() => _open.Clear();
 
     /// <summary>Drops prompts belonging to another run (or all prompts when <paramref name="run"/> is null) without discarding an already-open prompt of the new run.</summary>
